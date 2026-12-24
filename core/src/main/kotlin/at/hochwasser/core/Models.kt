@@ -44,7 +44,12 @@ data class StationDetails(
     val hq: Map<Int, Double>,
 )
 
-data class Station(val reading: StationReading, val details: StationDetails?)
+data class Station(val reading: StationReading, val details: StationDetails?) {
+    /** Abflussklasse von vowis; fehlt sie, aus Abfluss und HQ-Werten berechnet. */
+    val flowClass: FlowClass
+        get() = reading.flowClass.takeUnless { it == FlowClass.UNKNOWN }
+            ?: FlowClass.fromDischarge(reading.dischargeM3s, details)
+}
 
 /** Ein Punkt einer Zeitreihe. */
 data class TimeValue(val time: Instant, val value: Double)

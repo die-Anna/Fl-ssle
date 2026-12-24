@@ -37,11 +37,36 @@ class AlarmStore(context: Context) {
     fun find(scope: AlarmRule.Scope, key: String): AlarmRule? =
         rules().firstOrNull { it.scope == scope && it.key == key }
 
-    var alerted: Set<String>
-        get() = prefs.getStringSet(KEY_ALERTED, emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet(KEY_ALERTED, value).apply()
+    /** Schon gemeldete Pegel (hzbNr) mit der Klasse bei der letzten Meldung. */
+    var alerted: Map<String, FlowClass>
+        get() {
+            val o = JSONObject(prefs.getString(KEY_ALERTED_CLASSES, "{}") ?: "{}")
+            return o.keys().asSequence().mapNotNull { k ->
+                runCatching { k to FlowClass.valueOf(o.getString(k)) }.getOrNull()
+            }.toMap()
+        }
+        set(value) {
+            val o = JSONObject()
+            value.forEach { (k, v) -> o.put(k, v.name) }
+            prefs.edit().putString(KEY_ALERTED_CLASSES, o.toString()).remove(KEY_ALERTED_OLD).apply()
+        }
 
+    /** Zeitpunkt (ms) der letzten erfolgreichen Prüfung im Hintergrund, 0 = noch nie. */
+    var lastCheckOk: Long
+        get() = prefs.getLong(KEY_LAST_OK, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_OK, value).apply()
+
+    /** Wurde schon gemeldet, dass die Prüfung seit Längerem nicht klappt? */
+    var failureNotified: Boolean
+        get() = prefs.getBoolean(KEY_FAILURE_NOTIFIED, false)
+        set(value) = prefs.edit().putBoolean(KEY_FAILURE_NOTIFIED, value).apply()
+
+    /**
+     * Nach jeder Änderung an den Alarmen neu beginnen: Wer z.B. die Schwelle senkt,
+     * soll für einen Pegel, der schon darüber liegt, gleich eine Meldung bekommen.
+     */
     private fun save(rules: List<AlarmRule>) {
+        prefs.edit().remove(KEY_ALERTED_CLASSES).remove(KEY_ALERTED_OLD).apply()
         val arr = JSONArray()
         rules.forEach { r ->
             val o = JSONObject().put("scope", r.scope.name).put("key", r.key)
@@ -54,6 +79,10 @@ class AlarmStore(context: Context) {
 
     companion object {
         private const val KEY_RULES = "rules"
-        private const val KEY_ALERTED = "alerted"
+        /** Alte Fassung (nur die Menge der Pegel), wird beim ersten Speichern entfernt. */
+        private const val KEY_ALERTED_OLD = "alerted"
+        private const val KEY_ALERTED_CLASSES = "alerted_classes"
+        private const val KEY_LAST_OK = "last_check_ok"
+        private const val KEY_FAILURE_NOTIFIED = "failure_notified"
     }
 }

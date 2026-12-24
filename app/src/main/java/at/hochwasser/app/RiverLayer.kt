@@ -33,6 +33,8 @@ class RiverLayer(
     class River(val name: String, val major: Boolean, val lines: List<List<GeoPoint>>, val boxes: List<BoundingBox>)
 
     private val rivers: List<River> by lazy { load() }
+    /** Größere Flüsse zuerst, damit ihre Namen Vorrang haben; einmal sortiert statt bei jedem Bild. */
+    private val byImportance: List<River> by lazy { rivers.sortedByDescending { it.major } }
     private val lines = mutableListOf<Pair<Polyline, Boolean>>()
     private val labels = LabelOverlay()
     private val density = context.resources.displayMetrics.density
@@ -114,8 +116,7 @@ class RiverLayer(
                 RectF(point.x - radius, point.y - radius, point.x + radius, point.y + radius)
             }
             val spacing = 320 * density
-            // Größere Flüsse zuerst, damit ihre Namen Vorrang haben
-            for (r in rivers.sortedByDescending { it.major }) {
+            for (r in byImportance) {
                 if (!r.major && zoom < 11 || r.major && zoom < 10 && r.name !in OVERVIEW) continue
                 val sp = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, if (r.major) 14f else 12f, context.resources.displayMetrics)
                 fill.textSize = sp

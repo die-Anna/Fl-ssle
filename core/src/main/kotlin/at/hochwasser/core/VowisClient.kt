@@ -5,8 +5,14 @@ import java.nio.charset.Charset
 import java.time.Duration
 import java.time.Instant
 
-/** Lädt Daten von vowis.vorarlberg.at. Blockierend, also im Hintergrund aufrufen. */
-class VowisClient(private val userAgent: String = "Fluessle (privat)") {
+/**
+ * Lädt Daten von vowis.vorarlberg.at. Blockierend, also im Hintergrund aufrufen.
+ * @param fetchText lädt eine Adresse als Text; austauschbar für Tests
+ */
+class VowisClient(
+    private val userAgent: String = "Fluessle (privat)",
+    private val fetchText: ((String) -> String)? = null,
+) {
 
     /**
      * Stationen mit Lage, aktuellen Werten und HQ-Kennwerten aus dem WFS-Dienst.
@@ -50,7 +56,9 @@ class VowisClient(private val userAgent: String = "Fluessle (privat)") {
         }
     }
 
-    private fun getText(url: String): String =
+    private fun getText(url: String): String = fetchText?.invoke(url) ?: download(url)
+
+    private fun download(url: String): String =
         Jsoup.connect(url)
             .userAgent(userAgent)
             .timeout(20_000)

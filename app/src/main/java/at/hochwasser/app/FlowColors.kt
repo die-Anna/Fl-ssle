@@ -25,8 +25,9 @@ object FlowColors {
     /**
      * Kreis-Symbol für die Karte; Hochwasser-Stationen werden größer gezeichnet.
      * Mit [trend] kommt ein Pfeil in den Kreis: schräg hoch = steigend, waagrecht = gleich, schräg runter = fallend.
+     * [stale] (veralteter Messwert) zeichnet den Punkt blass, damit er nicht wie ein aktueller Wert wirkt.
      */
-    fun markerBitmap(c: FlowClass, density: Float, trend: Int? = null): Bitmap {
+    fun markerBitmap(c: FlowClass, density: Float, trend: Int? = null, stale: Boolean = false): Bitmap {
         val dp = when {
             c.isFlood -> 30
             trend != null -> 24
@@ -41,7 +42,16 @@ object FlowColors {
         canvas.drawCircle(r, r, r, paint)
         paint.color = color(c)
         canvas.drawCircle(r, r, r - 2.5f * density, paint)
-        if (trend != null) drawArrow(canvas, r, size * 0.30f, angleFor(trend), arrowColor(c), density)
+        if (trend != null && !stale) drawArrow(canvas, r, size * 0.30f, angleFor(trend), arrowColor(c), density)
+        if (stale) {
+            // Weißer Schleier über dem Punkt und ein grauer Ring: „dieser Wert ist alt“
+            paint.color = Color.argb(150, 255, 255, 255)
+            canvas.drawCircle(r, r, r, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f * density
+            paint.color = Color.parseColor("#757575")
+            canvas.drawCircle(r, r, r - 0.75f * density, paint)
+        }
         return bmp
     }
 
