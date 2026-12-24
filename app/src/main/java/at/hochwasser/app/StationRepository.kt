@@ -12,6 +12,6 @@ class StationRepository {
     suspend fun load(): List<Station> = withContext(Dispatchers.IO) { client.fetchStations() }
 
     companion object {
-        const val USER_AGENT = "Fluessle/0.7 (Android; privat)"
+        val USER_AGENT = "Fluessle/${BuildConfig.VERSION_NAME} (Android; privat)"
     }
 }

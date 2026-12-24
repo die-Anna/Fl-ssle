@@ -18,6 +18,16 @@ enum class FlowClass(val label: String) {
 
     val isFlood: Boolean get() = this >= HQ1
 
+    /** Kurzer Text für die Anzeige in App und Widget, z.B. „normal“ oder „Hochwasser HQ5“. */
+    val displayName: String
+        get() = when (this) {
+            UNKNOWN -> "unbekannt"
+            LOW -> "niedrig"
+            BELOW_MEAN -> "unter Mittel"
+            NORMAL -> "normal"
+            else -> "Hochwasser $name"
+        }
+
     companion object {
         /** Liest Texte wie "≤ MJNQ", "MQ-HQ1", "HQ10 - HQ30" oder "> HQ300". */
         fun parse(text: String?): FlowClass {
@@ -45,12 +55,23 @@ enum class FlowClass(val label: String) {
             else -> UNKNOWN
         }
 
+        /** Klasse, die mit einer Jährlichkeit beginnt: 1 -> HQ1, 5 -> HQ5, ... (unbekannte Werte -> UNKNOWN). */
+        fun forReturnPeriod(years: Int): FlowClass = when (years) {
+            1 -> HQ1
+            5 -> HQ5
+            10 -> HQ10
+            30 -> HQ30
+            100 -> HQ100
+            300 -> HQ300
+            else -> UNKNOWN
+        }
+
         /** Klasse aus Abfluss und HQ-Werten, falls die Tabelle keine liefert. */
         fun fromDischarge(q: Double?, details: StationDetails?): FlowClass {
             if (q == null || details == null) return UNKNOWN
             val hq = details.hq
             return when {
-                hq[300]?.let { q > it } == true -> HQ300
+                hq[300]?.let { q >= it } == true -> HQ300
                 hq[100]?.let { q >= it } == true -> HQ100
                 hq[30]?.let { q >= it } == true -> HQ30
                 hq[10]?.let { q >= it } == true -> HQ10

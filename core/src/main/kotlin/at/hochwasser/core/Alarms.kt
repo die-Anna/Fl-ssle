@@ -30,26 +30,38 @@ data class AlarmRule(
     }.joinToString(" oder ")
 }
 
-data class AlarmHit(val reading: StationReading, val flowClass: FlowClass, val rule: AlarmRule)
+/**
+ * @param escalated true, wenn für den Pegel schon gemeldet wurde und er seither in eine höhere Klasse gestiegen ist
+ */
+data class AlarmHit(val reading: StationReading, val flowClass: FlowClass, val rule: AlarmRule, val escalated: Boolean = false)
 
 object AlarmEvaluator {
     /**
-     * @param alreadyAlerted Pegel, für die schon benachrichtigt wurde und die noch über der Schwelle sind
-     * @return neue Treffer (nur einmal pro Überschreitung) und die aktualisierte Menge
+     * Meldet jede Überschreitung einmal und dann erneut, sobald der Pegel in eine höhere Klasse steigt
+     * (z.B. von HQ1 auf HQ5). Fällt er unter die Schwelle, beginnt alles von vorn.
+     *
+     * @param alreadyAlerted Pegel (hzbNr), für die schon benachrichtigt wurde, mit der Klasse bei der letzten Meldung
+     * @return neue Treffer und die aktualisierte Zuordnung. Pegel, die in [readings] gerade fehlen,
+     *   behalten ihren Eintrag, damit ein kurzer Datenausfall keine doppelte Meldung auslöst.
      */
     fun evaluate(
         rules: List<AlarmRule>,
         readings: List<StationReading>,
-        alreadyAlerted: Set<String>,
+        alreadyAlerted: Map<String, FlowClass>,
         classOf: (StationReading) -> FlowClass = { it.flowClass },
-    ): Pair<List<AlarmHit>, Set<String>> {
+    ): Pair<List<AlarmHit>, Map<String, FlowClass>> {
         val hits = mutableListOf<AlarmHit>()
-        val active = mutableSetOf<String>()
+        val present = readings.mapTo(mutableSetOf()) { it.hzbNr }
+        val active = alreadyAlerted.filterKeys { it !in present }.toMutableMap()
         for (r in readings) {
             val cls = classOf(r)
             val rule = rules.firstOrNull { it.appliesTo(r) && it.isTriggeredBy(r, cls) } ?: continue
-            active += r.hzbNr
-            if (r.hzbNr !in alreadyAlerted) hits += AlarmHit(r, cls, rule)
+            val before = alreadyAlerted[r.hzbNr]
+            when {
+                before == null -> hits += AlarmHit(r, cls, rule)
+                cls > before -> hits += AlarmHit(r, cls, rule, escalated = true)
+            }
+            active[r.hzbNr] = if (before != null && before > cls) before else cls
         }
         return hits to active
     }
