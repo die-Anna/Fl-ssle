@@ -12,6 +12,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import at.hochwasser.core.FlowClass
 import at.hochwasser.core.Station
+import at.hochwasser.core.TimeValue
+import at.hochwasser.core.VowisHistory
 import at.hochwasser.core.VowisClient
 import com.google.android.material.button.MaterialButtonToggleGroup
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +61,7 @@ class HistoryActivity : AppCompatActivity() {
     }
 
     private fun load(span: Duration, pattern: String) {
+        levelHistory()?.let { all -> showLevel(all, span, pattern); return }
         val wisId = intent.getStringExtra(EXTRA_WISID) ?: run {
             info.text = "Für diese Station ist kein Verlauf verfügbar."
             return
@@ -94,8 +97,29 @@ class HistoryActivity : AppCompatActivity() {
         }
     }
 
+    /** Wasserstand-Verlauf der eigenen Messstation (kam mit ihrem JSON), sonst null. */
+    private fun levelHistory(): List<TimeValue>? {
+        val times = intent.getLongArrayExtra(EXTRA_LEVEL_TIMES) ?: return null
+        val values = intent.getDoubleArrayExtra(EXTRA_LEVEL_VALUES) ?: return null
+        return times.zip(values.toList()).map { (t, v) -> TimeValue(Instant.ofEpochMilli(t), v) }
+    }
+
+    private fun showLevel(all: List<TimeValue>, span: Duration, pattern: String) {
+        val values = VowisHistory.filterRange(all, Instant.now().minus(span), Instant.now())
+        // Die vowis-Grafik gibt es für die eigene Station nicht, der Wasserstand steht schon oben
+        levelImage.visibility = View.GONE
+        findViewById<View>(R.id.level_title).visibility = View.GONE
+        chart.setData(values, thresholds(), pattern)
+        info.text = if (values.isEmpty()) "Keine Werte für diesen Zeitraum. Die Station liefert ${all.size} Werte mit."
+        else "Wasserstand in cm · ${values.size} Werte"
+    }
+
     private fun thresholds(): List<ChartView.Threshold> {
         val list = mutableListOf<ChartView.Threshold>()
+        val levelKeys = intent.getStringArrayExtra(EXTRA_LEVEL_LINE_NAMES) ?: emptyArray()
+        val levelValues = intent.getDoubleArrayExtra(EXTRA_LEVEL_LINE_VALUES) ?: DoubleArray(0)
+        val levelColors = intent.getIntArrayExtra(EXTRA_LEVEL_LINE_COLORS) ?: IntArray(0)
+        levelKeys.indices.forEach { i -> list += ChartView.Threshold(levelKeys[i], levelValues[i], levelColors[i]) }
         intent.getDoubleExtra(EXTRA_MQ, Double.NaN).takeUnless { it.isNaN() }?.let {
             list += ChartView.Threshold("MQ", it, FlowColors.color(FlowClass.NORMAL))
         }
@@ -114,8 +138,24 @@ class HistoryActivity : AppCompatActivity() {
         private const val EXTRA_MQ = "mq"
         private const val EXTRA_HQ_KEYS = "hqKeys"
         private const val EXTRA_HQ_VALUES = "hqValues"
+        private const val EXTRA_LEVEL_TIMES = "levelTimes"
+        private const val EXTRA_LEVEL_VALUES = "levelValues"
+        private const val EXTRA_LEVEL_LINE_NAMES = "levelLineNames"
+        private const val EXTRA_LEVEL_LINE_VALUES = "levelLineValues"
+        private const val EXTRA_LEVEL_LINE_COLORS = "levelLineColors"
 
         fun intent(context: Context, s: Station): Intent {
+            if (s.details?.level != null) {
+                // Eigene Messstation: Wasserstand in cm mit den Stufen als Linien
+                val lines = StationWidget.chartThresholds(s)
+                return Intent(context, HistoryActivity::class.java)
+                    .putExtra(EXTRA_NAME, "${s.reading.river} (${s.reading.name})")
+                    .putExtra(EXTRA_LEVEL_TIMES, s.levelHistory.map { it.time.toEpochMilli() }.toLongArray())
+                    .putExtra(EXTRA_LEVEL_VALUES, s.levelHistory.map { it.value }.toDoubleArray())
+                    .putExtra(EXTRA_LEVEL_LINE_NAMES, lines.map { it.label }.toTypedArray())
+                    .putExtra(EXTRA_LEVEL_LINE_VALUES, lines.map { it.value }.toDoubleArray())
+                    .putExtra(EXTRA_LEVEL_LINE_COLORS, lines.map { it.color }.toIntArray())
+            }
             val hq = s.details?.hq?.toSortedMap() ?: sortedMapOf()
             return Intent(context, HistoryActivity::class.java)
                 .putExtra(EXTRA_NAME, "${s.reading.river} (${s.reading.name})")

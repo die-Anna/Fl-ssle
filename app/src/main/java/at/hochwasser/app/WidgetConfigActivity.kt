@@ -45,7 +45,7 @@ class WidgetConfigActivity : AppCompatActivity() {
         box.addView(text(getString(R.string.loading), 15f, muted = true))
 
         lifecycleScope.launch {
-            runCatching { StationRepository().load() }
+            runCatching { StationRepository(this@WidgetConfigActivity).load() }
                 .onSuccess { show(it) }
                 .onFailure { box.addView(text("Fehler beim Laden: ${it.message}", 15f, muted = true)) }
         }

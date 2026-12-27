@@ -19,7 +19,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import at.hochwasser.core.AlarmEvaluator
-import at.hochwasser.core.VowisClient
+import at.hochwasser.core.StationLabels
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -34,15 +34,17 @@ class AlarmWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val rules = store.rules()
         if (rules.isEmpty()) return Result.success()
 
-        val stations = runCatching { VowisClient(StationRepository.USER_AGENT).fetchStations() }
+        // vowis und, falls eingestellt, die eigene Messstation
+        val stations = runCatching { StationRepository(applicationContext).load() }
             .getOrElse { return Result.retry() }
         val (hits, active) = AlarmEvaluator.evaluate(rules, stations.map { it.reading }, store.alerted)
         store.alerted = active
 
         hits.forEach { hit ->
             val r = hit.reading
+            val levelBased = r.isPrivate
             val text = buildString {
-                append("${r.river}: ${hit.flowClass.label}")
+                append("${r.river}: ${if (levelBased) StationLabels.classLabel(hit.flowClass, true) else hit.flowClass.label}")
                 r.waterLevelCm?.let { append(", $it cm") }
                 r.dischargeM3s?.let { append(", ${String.format(Locale.GERMAN, "%.1f", it)} m³/s") }
             }

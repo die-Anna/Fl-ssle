@@ -25,6 +25,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import at.hochwasser.core.FlowClass
+import at.hochwasser.core.StationLabels
+import at.hochwasser.core.isStale
 import at.hochwasser.core.Station
 import at.hochwasser.core.TimeValue
 import at.hochwasser.core.VowisClient
@@ -131,13 +133,17 @@ class StationWidget : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_sub, message ?: context.getString(R.string.loading))
             } else {
                 val r = station.reading
-                val cls = r.flowClass.takeUnless { it == FlowClass.UNKNOWN }
+                val stale = station.isStale()
+                // Meldet sich die eigene Station nicht mehr, grau statt einer womöglich falschen Farbe
+                val cls = if (stale) FlowClass.UNKNOWN else r.flowClass.takeUnless { it == FlowClass.UNKNOWN }
                     ?: FlowClass.fromDischarge(r.dischargeM3s, station.details)
                 val density = context.resources.displayMetrics.density
                 views.setImageViewBitmap(R.id.widget_icon, FlowColors.markerBitmap(cls, density * 1.4f, r.trend))
 
                 // Durchfluss groß (der Verlauf zeigt ihn auch), sonst der Wasserstand
                 val (number, unit) = when {
+                    // Kleiner Bach: Zentimeter lesen sich besser als 0,12 m
+                    r.isPrivate && r.waterLevelCm != null -> "${r.waterLevelCm}" to " cm"
                     r.dischargeM3s != null -> String.format(Locale.GERMAN, "%.1f", r.dischargeM3s) to " m³/s"
                     r.waterLevelCm != null -> String.format(Locale.GERMAN, "%.2f", r.waterLevelCm!! / 100.0) to " m"
                     else -> "–" to ""
@@ -145,7 +151,7 @@ class StationWidget : AppWidgetProvider() {
                 val value = SpannableString(number + unit).apply {
                     setSpan(RelativeSizeSpan(WidgetLayout.UNIT_SIZE), number.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                val sub = "${trendLabel(r.trend)} · ${classLabel(cls)}"
+                val sub = if (stale) "keine neuen Daten" else "${trendLabel(r.trend)} · ${StationLabels.classLabel(station, cls)}"
                 views.setTextViewText(R.id.widget_value, value)
                 views.setTextViewText(R.id.widget_sub, sub)
                 views.setTextColor(R.id.widget_sub, if (cls.isFlood) FlowColors.color(cls) else Color.parseColor("#52606D"))
@@ -233,6 +239,12 @@ class StationWidget : AppWidgetProvider() {
         /** Mittelwasser und HQ-Linien wie in der Stationskarte. */
         fun chartThresholds(s: Station): List<ChartView.Threshold> {
             val list = mutableListOf<ChartView.Threshold>()
+            // Eigene Messstation: Stufen über den Wasserstand (cm) statt MQ/HQ
+            s.details?.level?.let { l ->
+                l.warnCm?.let { list += ChartView.Threshold("Vorwarnung", it, FlowColors.color(FlowClass.HQ1)) }
+                l.alarmCm?.let { list += ChartView.Threshold("Alarm", it, FlowColors.color(FlowClass.HQ10)) }
+                l.criticalCm?.let { list += ChartView.Threshold("kritisch", it, FlowColors.color(FlowClass.HQ100)) }
+            }
             s.details?.meanDischargeM3s?.let { list += ChartView.Threshold("MQ", it, FlowColors.color(FlowClass.NORMAL)) }
             s.details?.hq?.forEach { (k, v) ->
                 val cls = when (k) { 1 -> FlowClass.HQ1; 5 -> FlowClass.HQ5; 10 -> FlowClass.HQ10; 30 -> FlowClass.HQ30; 100 -> FlowClass.HQ100; else -> FlowClass.HQ300 }
@@ -241,13 +253,6 @@ class StationWidget : AppWidgetProvider() {
             return list
         }
 
-        private fun classLabel(c: FlowClass) = when (c) {
-            FlowClass.UNKNOWN -> "unbekannt"
-            FlowClass.LOW -> "niedrig"
-            FlowClass.BELOW_MEAN -> "unter Mittel"
-            FlowClass.NORMAL -> "normal"
-            else -> "Hochwasser ${c.name}"
-        }
     }
 }
 
@@ -258,13 +263,14 @@ class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val ids = StationWidget.ids(applicationContext)
         if (ids.isEmpty()) return Result.success()
         val client = VowisClient(StationRepository.USER_AGENT)
-        val stations = runCatching { client.fetchStations() }
+        val stations = runCatching { StationRepository(applicationContext).load() }
             .getOrElse { return Result.retry() } // die alten Werte bleiben bis zum nächsten Versuch stehen
         ids.forEach { id ->
             val hzb = StationWidget.stationFor(applicationContext, id)
             val station = stations.firstOrNull { it.reading.hzbNr == hzb }
             // Verlauf der letzten 3 Tage; fehlt er (manche Pegel haben keinen), bleibt die Kurve weg
-            val history = station?.reading?.wisId?.let { wisId ->
+            // Die eigene Messstation liefert ihren Wasserstand-Verlauf gleich im JSON mit
+            val history = station?.levelHistory?.takeIf { it.isNotEmpty() } ?: station?.reading?.wisId?.let { wisId ->
                 val to = Instant.now()
                 runCatching { client.fetchDischargeHistory(wisId, to.minus(Duration.ofDays(3)), to) }.getOrDefault(emptyList())
             } ?: emptyList()

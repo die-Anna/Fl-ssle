@@ -34,6 +34,8 @@ import androidx.lifecycle.lifecycleScope
 import at.hochwasser.core.AlarmRule
 import at.hochwasser.core.FlowClass
 import at.hochwasser.core.Station
+import at.hochwasser.core.StationLabels
+import at.hochwasser.core.isStale
 import at.hochwasser.core.TapPicker
 import at.hochwasser.core.TimeValue
 import at.hochwasser.core.VowisClient
@@ -106,7 +108,7 @@ class MainActivity : AppCompatActivity() {
         Configuration.getInstance().userAgentValue = packageName
         setContentView(R.layout.activity_main)
 
-        repository = StationRepository()
+        repository = StationRepository(this)
         alarms = AlarmStore(applicationContext)
         AlarmWorker.createChannel(this)
         AlarmWorker.sync(this)
@@ -224,15 +226,24 @@ class MainActivity : AppCompatActivity() {
         map.overlays.add(StationTapOverlay())
         map.invalidate()
 
-        val latest = stations.mapNotNull { it.reading.measuredAt }.maxOrNull()
+        val latest = stations.filterNot { it.reading.isPrivate }.mapNotNull { it.reading.measuredAt }.maxOrNull()
         val floods = stations.count { classOf(it).isFlood }
+        // Eigene Messstation: Hinweis, wenn sie sich nicht meldet oder das JSON nicht geladen werden konnte
+        val ownProblems = buildList {
+            repository.privateError?.let { add("Eigene Station nicht geladen: $it") }
+            stations.filter { it.isStale() }.forEach { s ->
+                add("${s.reading.name}: keine neuen Daten" + (s.reading.measuredAt?.let { " seit ${timeFormat.format(it)}" } ?: ""))
+            }
+            repository.vowisError?.let { add("Landespegel nicht geladen: $it") }
+        }
         status.text = buildString {
             append("${stations.size} Pegel")
             latest?.let { append(" · Stand ${timeFormat.format(it)}") }
-            if (floods > 0) append("\n$floods über HQ1!")
+            if (floods > 0) append("\n$floods mit Hochwasser-Warnung!")
+            ownProblems.forEach { append("\n").append(it) }
         }
-        // Die Statuszeile nur zeigen, wenn es eine Hochwasser-Warnung gibt
-        statusNeeded = floods > 0
+        // Die Statuszeile nur zeigen, wenn es eine Warnung oder ein Problem mit einer Quelle gibt
+        statusNeeded = floods > 0 || ownProblems.isNotEmpty()
         updateStatusCard()
 
         // Ausgewählte Station behalten, sonst die kritischste zeigen
@@ -298,8 +309,10 @@ class MainActivity : AppCompatActivity() {
         map.zoomToBoundingBox(box, false, 24)
     }
 
+    /** Veraltete Werte der eigenen Station grau zeigen, statt eine womöglich falsche Lage vorzutäuschen. */
     private fun classOf(s: Station): FlowClass =
-        s.reading.flowClass.takeUnless { it == FlowClass.UNKNOWN }
+        if (s.isStale()) FlowClass.UNKNOWN
+        else s.reading.flowClass.takeUnless { it == FlowClass.UNKNOWN }
             ?: FlowClass.fromDischarge(s.reading.dischargeM3s, s.details)
 
     /** Höchste Klasse zuerst, bei Gleichstand der Abfluss im Verhältnis zum Mittelwasser. */
@@ -324,10 +337,10 @@ class MainActivity : AppCompatActivity() {
             if (cls.isFlood) ColorStateList.valueOf(FlowColors.color(cls)) else null
 
         val discharge = r.dischargeM3s?.let { "${fmt(it)} m³/s" }
-        findViewById<TextView>(R.id.sheet_value).text = levelText(r.waterLevelCm) ?: discharge ?: "–"
+        findViewById<TextView>(R.id.sheet_value).text = levelText(s) ?: discharge ?: "–"
 
         val chip = findViewById<TextView>(R.id.sheet_class)
-        chip.text = classLabel(cls)
+        chip.text = classLabel(s, cls)
         chip.setTextColor(chipTextColor(cls))
         chip.background = GradientDrawable().apply {
             cornerRadius = 14 * resources.displayMetrics.density
@@ -335,10 +348,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.sheet_time).text = buildString {
-            append("Aktuell")
-            r.measuredAt?.let { append(" · ${clockFormat.format(it)} Uhr") }
+            if (s.isStale()) {
+                append("Keine neuen Daten")
+                r.measuredAt?.let { append(" seit ${timeFormat.format(it)} Uhr") }
+            } else {
+                append("Aktuell")
+                r.measuredAt?.let { append(" · ${clockFormat.format(it)} Uhr") }
+            }
             // Wenn oben der Wasserstand steht, den Abfluss hier zusätzlich zeigen
             if (r.waterLevelCm != null && discharge != null) append(" · $discharge")
+            // Eigene Station: Wassertemperatur (fehlt, wenn der Bach trocken ist) und schwache Batterie
+            if (r.isPrivate) {
+                r.waterTempC?.let { append(" · ${fmt(it)} °C") }
+                r.batteryPct?.takeIf { it <= LOW_BATTERY }?.let { append(" · Batterie $it %") }
+            }
         }
         updateFavoriteStar()
         findViewById<TextView>(R.id.sheet_trend).text = "Tendenz: ${trendText(r.trend)}"
@@ -357,6 +380,12 @@ class MainActivity : AppCompatActivity() {
         val chart = findViewById<ChartView>(R.id.sheet_chart)
         val wisId = s.reading.wisId
         sparkJob?.cancel()
+        if (s.reading.isPrivate) {
+            // Der Wasserstand-Verlauf kommt mit dem JSON der eigenen Station
+            chart.placeholder = "Noch kein Verlauf"
+            chart.setData(s.levelHistory, thresholds(s), "dd.MM.")
+            return
+        }
         val cached = wisId?.let { sparkCache[it] }
         chart.placeholder = if (wisId == null || cached != null) "Verlauf vom Land nicht bereitgestellt" else "Verlauf wird geladen …"
         chart.setData(cached ?: emptyList(), thresholds(s), "dd.MM.")
@@ -416,8 +445,8 @@ class MainActivity : AppCompatActivity() {
         for (s in stations.sortedWith(severity)) {
             val r = s.reading
             val cls = classOf(s)
-            val value = levelText(r.waterLevelCm) ?: r.dischargeM3s?.let { "${fmt(it)} m³/s" } ?: "–"
-            box.addView(row(cls, r.river, "${r.name} · ${classLabel(cls)}", value) {
+            val value = levelText(s) ?: r.dischargeM3s?.let { "${fmt(it)} m³/s" } ?: "–"
+            box.addView(row(cls, r.river, "${r.name} · ${classLabel(s, cls)}", value) {
                 nav.selectedItemId = R.id.nav_map
                 map.controller.setZoom(maxOf(map.zoomLevelDouble, 12.0))
                 select(s)
@@ -440,15 +469,17 @@ class MainActivity : AppCompatActivity() {
                 AlarmRule.Scope.RIVER -> "Fluss ${rule.key}"
                 AlarmRule.Scope.STATION -> stations.firstOrNull { it.reading.hzbNr == rule.key }?.reading?.name ?: "Pegel ${rule.key}"
             }
+            val levelBased = rule.scope == AlarmRule.Scope.STATION &&
+                stations.firstOrNull { it.reading.hzbNr == rule.key }?.details?.level != null
             val line = rowLayout(dp(8))
-            line.addView(twoLines(name, rule.describe()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            line.addView(twoLines(name, rule.describe(levelBased)), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val delete = ImageButton(this).apply {
                 setImageResource(R.drawable.ic_delete)
                 setBackgroundResource(selectableBackground())
                 contentDescription = "Alarm löschen"
                 setOnClickListener {
                     MaterialAlertDialogBuilder(this@MainActivity)
-                        .setMessage("Alarm „$name: ${rule.describe()}“ löschen?")
+                        .setMessage("Alarm „$name: ${rule.describe(levelBased)}“ löschen?")
                         .setPositiveButton("Löschen") { _, _ ->
                             alarms.remove(rule)
                             AlarmWorker.sync(this@MainActivity)
@@ -495,6 +526,13 @@ class MainActivity : AppCompatActivity() {
         val pointLabel = POINT_SIZES.firstOrNull { it.first == pointSize() }?.second ?: "Normal"
         box.addView(settingRow("Pegel-Punkte auf der Karte", pointLabel) { choosePointSize() })
         box.addView(settingRow(getString(R.string.alarms), "${alarms.rules().size} eingerichtet") { nav.selectedItemId = R.id.nav_alarms })
+        val ownUrl = StationRepository.privateUrl(this)
+        val ownLabel = when {
+            ownUrl == null -> "aus (Adresse eines JSON eintragen)"
+            repository.privateError != null -> "Fehler: ${repository.privateError}"
+            else -> stations.filter { it.reading.isPrivate }.joinToString { it.reading.name }.ifEmpty { ownUrl }
+        }
+        box.addView(settingRow("Eigene Messstation", ownLabel) { askPrivateUrl() })
         box.addView(settingRow("Daten aktualisieren", status.text.toString()) {
             refresh()
             nav.selectedItemId = R.id.nav_map
@@ -767,7 +805,7 @@ class MainActivity : AppCompatActivity() {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val tv = super.getView(position, convertView, parent) as TextView
                 val s = hits[position]
-                val level = levelText(s.reading.waterLevelCm)
+                val level = levelText(s)
                 tv.text = buildString {
                     append(s.reading.river)
                     append(" (").append(s.reading.name).append(")")
@@ -802,12 +840,70 @@ class MainActivity : AppCompatActivity() {
 
     private fun chooseAlarmScope(s: Station) {
         val r = s.reading
+        // Die eigene Station steht allein an ihrem Bach, ein Fluss-Alarm ergibt da keinen Sinn
+        if (r.isPrivate) { chooseLevelStep(s); return }
         val options = arrayOf("Nur dieser Pegel (${r.name})", "Ganzer Fluss: ${r.river}")
         MaterialAlertDialogBuilder(this)
             .setTitle("Alarm für …")
             .setItems(options) { _, which ->
                 if (which == 0) chooseThreshold(AlarmRule.Scope.STATION, r.hzbNr, r.name, r.waterLevelCm)
                 else chooseThreshold(AlarmRule.Scope.RIVER, r.river, r.river, null)
+            }
+            .setNegativeButton(R.string.close, null)
+            .show()
+    }
+
+    /** Alarm für die eigene Messstation: Stufen über den Wasserstand oder ein eigener Wert in cm. */
+    private fun chooseLevelStep(s: Station) {
+        val r = s.reading
+        val steps = s.details?.level?.steps().orEmpty()
+        val labels = listOf("Kein Alarm") + steps.map { "Ab ${it.second}" } + "Eigener Wasserstand (cm) …"
+        val existing = alarms.find(AlarmRule.Scope.STATION, r.hzbNr)
+        val checked = when {
+            existing == null -> 0
+            existing.minLevelCm != null -> labels.size - 1
+            else -> (steps.indexOfFirst { it.first == existing.minClass } + 1).coerceAtLeast(0)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Alarm: ${r.name}")
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                dialog.dismiss()
+                when {
+                    which == 0 -> saveAlarm(AlarmRule(AlarmRule.Scope.STATION, r.hzbNr))
+                    which <= steps.size -> saveAlarm(AlarmRule(AlarmRule.Scope.STATION, r.hzbNr, minClass = steps[which - 1].first))
+                    else -> askWaterLevel(AlarmRule.Scope.STATION, r.hzbNr, existing?.minLevelCm ?: r.waterLevelCm?.plus(20))
+                }
+            }
+            .show()
+    }
+
+    /** Adresse des JSON der eigenen Messstation eintragen; leer schaltet sie ab. */
+    private fun askPrivateUrl() {
+        val input = EditText(this)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        input.hint = "https://…/messstation.json"
+        input.textSize = 16f
+        StationRepository.privateUrl(this)?.let { input.setText(it) }
+        val pad = dp(20)
+        val frame = android.widget.FrameLayout(this).apply { setPadding(pad, dp(8), pad, 0); addView(input) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Eigene Messstation")
+            .setMessage("Adresse (URL) des JSON mit den Werten deiner Station. Leer lassen zum Abschalten.")
+            .setView(frame)
+            .setPositiveButton("Speichern") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.isNotEmpty() && !url.startsWith("https://") && !url.startsWith("http://")) {
+                    Toast.makeText(this, "Die Adresse muss mit https:// beginnen", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                StationRepository.setPrivateUrl(this, url)
+                refresh()
+                buildSettings()
+            }
+            .setNeutralButton("Beispiel") { _, _ ->
+                StationRepository.setPrivateUrl(this, EXAMPLE_URL)
+                refresh()
+                buildSettings()
             }
             .setNegativeButton(R.string.close, null)
             .show()
@@ -889,13 +985,8 @@ class MainActivity : AppCompatActivity() {
     /** Für die Karte zusätzlich die gewählte Punktgröße. */
     private fun mapMarkerScale(): Float = markerScale() * pointSize()
 
-    private fun classLabel(c: FlowClass) = when (c) {
-        FlowClass.UNKNOWN -> "unbekannt"
-        FlowClass.LOW -> "niedrig"
-        FlowClass.BELOW_MEAN -> "unter Mittel"
-        FlowClass.NORMAL -> "normal"
-        else -> "Hochwasser ${c.name}"
-    }
+    private fun classLabel(s: Station, c: FlowClass) =
+        if (s.isStale()) "keine neuen Daten" else StationLabels.classLabel(s, c)
 
     private fun chipTextColor(c: FlowClass) = when (c) {
         FlowClass.NORMAL -> Color.parseColor("#1B5E20")
@@ -908,6 +999,10 @@ class MainActivity : AppCompatActivity() {
     private fun withAlpha(color: Int, alpha: Int) = (color and 0x00FFFFFF) or (alpha shl 24)
 
     private fun levelText(cm: Int?) = cm?.let { String.format(Locale.GERMAN, "%.2f m", it / 100.0) }
+
+    /** Am kleinen Bach liest sich „12 cm“ besser als „0,12 m“. */
+    private fun levelText(s: Station) =
+        if (s.reading.isPrivate) s.reading.waterLevelCm?.let { "$it cm" } else levelText(s.reading.waterLevelCm)
 
     private fun trendText(trend: Int?): String = when {
         trend == null -> "unbekannt"
@@ -945,5 +1040,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_COLLAPSE_SHEET = "collapse_sheet"
         private const val STYLE_STANDARD = "standard"
         private const val STYLE_TOPO = "topo"
+        private const val LOW_BATTERY = 20
+        /** Beispiel-JSON im Repo zum Ausprobieren, bevor die echte Station sendet. */
+        private const val EXAMPLE_URL = "https://raw.githubusercontent.com/die-Anna/Fl-ssle/main/docs/beispiel-messstation.json"
     }
 }
