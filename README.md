@@ -35,6 +35,7 @@
 | 🔔 **Alarme** | Benachrichtigung, sobald ein Pegel oder ein ganzer Fluss eine Hochwasserstufe erreicht, und noch einmal, wenn er weiter steigt. Geprüft wird alle 15 Minuten im Hintergrund; klappt das länger als 3 Stunden nicht, sagt die App Bescheid. Veraltete Messwerte sind blass und mit „veraltet“ markiert. |
 | 🔠 **Gut lesbar** | Die Schriftgröße lässt sich in der App bis „Riesig“ einstellen. |
 | 👆 **Leicht zu treffen** | Pegel-Punkte lassen sich größer stellen, ein Tipp in die Nähe genügt, und liegen mehrere Pegel unter dem Finger, fragt die App nach. |
+| 🏠 **Eigene Messstation** | Ein eigener Pegel, z. B. am Bach hinterm Haus, erscheint neben den Landespegeln, mit Stufen über den Wasserstand, „trocken“ und Hinweis, wenn er sich nicht meldet. Siehe [docs/eigene-messstation.md](docs/eigene-messstation.md). |
 | 🔒 **Ohne Server** | Die App liest die öffentlichen Daten des Landes direkt. Kein Konto, keine Werbung, kein Tracking. |
 
 ### Widget für den Startbildschirm

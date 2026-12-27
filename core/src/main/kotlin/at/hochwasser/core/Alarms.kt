@@ -24,8 +24,9 @@ data class AlarmRule(
         return byClass || byLevel
     }
 
-    fun describe(): String = buildList {
-        minClass?.let { add("ab ${it.label.substringBefore('–')}") }
+    /** @param levelBased Pegel mit Wasserstand-Stufen (eigene Messstation): Stufen mit Namen statt HQ */
+    fun describe(levelBased: Boolean = false): String = buildList {
+        minClass?.let { add(if (levelBased) "ab ${LevelConfig.label(it)}" else "ab ${it.label.substringBefore('–')}") }
         minLevelCm?.let { add("ab $it cm") }
     }.joinToString(" oder ")
 }

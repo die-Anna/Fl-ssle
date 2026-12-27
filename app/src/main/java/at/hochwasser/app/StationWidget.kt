@@ -26,6 +26,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import at.hochwasser.core.DataAge
 import at.hochwasser.core.FlowClass
+import at.hochwasser.core.StationLabels
+import at.hochwasser.core.isStale
 import at.hochwasser.core.Station
 import at.hochwasser.core.TimeValue
 import at.hochwasser.core.VowisClient
@@ -134,11 +136,14 @@ class StationWidget : AppWidgetProvider() {
             } else {
                 val r = station.reading
                 val cls = station.flowClass
-                val stale = DataAge.isStale(r.measuredAt)
+                // vowis: älter als 2 Stunden; eigene Station: nach ihrem Messintervall
+                val stale = station.isStale()
                 val density = context.resources.displayMetrics.density
 
                 // Durchfluss groß (der Verlauf zeigt ihn auch), sonst der Wasserstand
                 val (number, unit) = when {
+                    // Kleiner Bach: Zentimeter lesen sich besser als 0,12 m
+                    r.isPrivate && r.waterLevelCm != null -> "${r.waterLevelCm}" to " cm"
                     r.dischargeM3s != null -> String.format(Locale.GERMAN, "%.1f", r.dischargeM3s) to " m³/s"
                     r.waterLevelCm != null -> String.format(Locale.GERMAN, "%.2f", r.waterLevelCm!! / 100.0) to " m"
                     else -> "–" to ""
@@ -148,7 +153,7 @@ class StationWidget : AppWidgetProvider() {
                 }
                 // Alte Werte sollen nicht wie aktuelle aussehen (Pegel ausgefallen oder lange kein Netz)
                 val prefix = if (stale) STALE_PREFIX else ""
-                val baseSub = "${trendLabel(r.trend)} · ${cls.displayName}"
+                val baseSub = "${trendLabel(r.trend)} · ${StationLabels.classLabel(station, cls)}"
                 val sub = prefix + baseSub
                 views.setTextViewText(R.id.widget_value, value)
                 views.setTextViewText(R.id.widget_sub, sub)
@@ -265,6 +270,12 @@ class StationWidget : AppWidgetProvider() {
         /** Mittelwasser und HQ-Linien wie in der Stationskarte. */
         fun chartThresholds(s: Station): List<ChartView.Threshold> {
             val list = mutableListOf<ChartView.Threshold>()
+            // Eigene Messstation: Stufen über den Wasserstand (cm) statt MQ/HQ
+            s.details?.level?.let { l ->
+                l.warnCm?.let { list += ChartView.Threshold("Vorwarnung", it, FlowColors.color(FlowClass.HQ1)) }
+                l.alarmCm?.let { list += ChartView.Threshold("Alarm", it, FlowColors.color(FlowClass.HQ10)) }
+                l.criticalCm?.let { list += ChartView.Threshold("kritisch", it, FlowColors.color(FlowClass.HQ100)) }
+            }
             s.details?.meanDischargeM3s?.let { list += ChartView.Threshold("MQ", it, FlowColors.color(FlowClass.NORMAL)) }
             s.details?.hq?.forEach { (k, v) ->
                 list += ChartView.Threshold("HQ$k", v, FlowColors.color(FlowClass.forReturnPeriod(k)))
@@ -281,7 +292,7 @@ class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val ids = StationWidget.ids(applicationContext)
         if (ids.isEmpty()) return Result.success()
         val client = VowisClient(StationRepository.USER_AGENT)
-        val stations = runCatching { client.fetchStations() }
+        val stations = runCatching { StationRepository(applicationContext).load() }
             .getOrElse {
                 // Die alten Werte bleiben bis zum nächsten Versuch stehen, sind sie zu alt, steht „veraltet“ dabei
                 StationWidget.markStale(applicationContext)
@@ -291,7 +302,8 @@ class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val hzb = StationWidget.stationFor(applicationContext, id)
             val station = stations.firstOrNull { it.reading.hzbNr == hzb }
             // Verlauf der letzten 3 Tage; fehlt er (manche Pegel haben keinen), bleibt die Kurve weg
-            val history = station?.reading?.wisId?.let { wisId ->
+            // Die eigene Messstation liefert ihren Wasserstand-Verlauf gleich im JSON mit
+            val history = station?.levelHistory?.takeIf { it.isNotEmpty() } ?: station?.reading?.wisId?.let { wisId ->
                 val to = Instant.now()
                 runCatching { client.fetchDischargeHistory(wisId, to.minus(Duration.ofDays(3)), to) }.getOrDefault(emptyList())
             } ?: emptyList()
