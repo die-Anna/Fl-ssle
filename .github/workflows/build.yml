@@ -38,10 +38,11 @@ jobs:
           else
             echo "::warning::Secret SIGNING_KEYSTORE fehlt: APK bekommt einen Zufallsschlüssel und lässt sich nicht als Update installieren."
           fi
+      # Release-Build: nicht „debuggable“, gleicher Schlüssel wie bisher, passt also als Update
       - name: APK bauen
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleRelease
       - name: APK umbenennen
-        run: cp app/build/outputs/apk/debug/app-debug.apk flussle-${GITHUB_REF_NAME//\//-}.apk
+        run: cp app/build/outputs/apk/release/app-release.apk flussle-${GITHUB_REF_NAME//\//-}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: flussle-apk

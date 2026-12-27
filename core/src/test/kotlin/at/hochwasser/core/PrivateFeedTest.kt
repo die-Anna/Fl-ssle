@@ -117,7 +117,7 @@ class PrivateFeedTest {
     fun alarmByLevelStepForPrivateStation() {
         val s = PrivateFeed.parse(full).single()
         val rule = AlarmRule(AlarmRule.Scope.STATION, "privat:bach", minClass = FlowClass.HQ1)
-        val (hits, _) = AlarmEvaluator.evaluate(listOf(rule), listOf(s.reading), emptySet())
+        val (hits, _) = AlarmEvaluator.evaluate(listOf(rule), listOf(s.reading), emptyMap())
         assertEquals(1, hits.size)
         assertEquals("ab Vorwarnung", rule.describe(levelBased = true))
     }

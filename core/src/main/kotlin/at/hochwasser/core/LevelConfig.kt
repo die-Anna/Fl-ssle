@@ -60,18 +60,15 @@ data class LevelConfig(
 
 /** Texte für die Klasse einer Station, egal ob vowis oder eigene Messstation. */
 object StationLabels {
-    fun classLabel(c: FlowClass, levelBased: Boolean): String = when {
-        levelBased -> LevelConfig.label(c)
-        c == FlowClass.UNKNOWN -> "unbekannt"
-        c == FlowClass.LOW -> "niedrig"
-        c == FlowClass.BELOW_MEAN -> "unter Mittel"
-        c == FlowClass.NORMAL -> "normal"
-        else -> "Hochwasser ${c.name}"
-    }
+    fun classLabel(c: FlowClass, levelBased: Boolean): String =
+        if (levelBased) LevelConfig.label(c) else c.displayName
 
     fun classLabel(s: Station, c: FlowClass): String = classLabel(c, s.details?.level != null)
 }
 
-/** Eigene Messstation meldet sich nicht mehr (Sensor oder Gateway offline). vowis-Pegel sind nie „veraltet“. */
+/**
+ * Sind die Werte veraltet? Eigene Messstation nach ihrem Messintervall (Sensor oder Gateway offline),
+ * vowis-Pegel nach [DataAge.STALE].
+ */
 fun Station.isStale(now: Instant = Instant.now()): Boolean =
-    details?.level?.isStale(reading.measuredAt, now) == true
+    details?.level?.isStale(reading.measuredAt, now) ?: DataAge.isStale(reading.measuredAt, now)

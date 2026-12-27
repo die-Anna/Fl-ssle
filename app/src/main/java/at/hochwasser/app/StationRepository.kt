@@ -44,7 +44,7 @@ class StationRepository(context: Context) {
     }
 
     companion object {
-        const val USER_AGENT = "Fluessle/0.9 (Android; privat)"
+        val USER_AGENT = "Fluessle/${BuildConfig.VERSION_NAME} (Android; privat)"
         private const val PREFS = "settings"
         private const val KEY_PRIVATE_URL = "private_url"
 

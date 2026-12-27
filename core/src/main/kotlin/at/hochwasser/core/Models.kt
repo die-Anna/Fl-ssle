@@ -56,7 +56,15 @@ data class Station(
     val details: StationDetails?,
     /** Wasserstand-Verlauf in cm, wenn die Quelle ihn gleich mitliefert (eigene Messstation). */
     val levelHistory: List<TimeValue> = emptyList(),
-)
+) {
+    /**
+     * Abflussklasse von vowis; fehlt sie, aus Abfluss und HQ-Werten berechnet.
+     * Bei der eigenen Messstation kommt sie aus den Wasserstand-Stufen.
+     */
+    val flowClass: FlowClass
+        get() = reading.flowClass.takeUnless { it == FlowClass.UNKNOWN }
+            ?: FlowClass.fromDischarge(reading.dischargeM3s, details)
+}
 
 /** Ein Punkt einer Zeitreihe. */
 data class TimeValue(val time: Instant, val value: Double)

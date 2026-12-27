@@ -26,3 +26,21 @@ class FlowClassTest {
         assertTrue(FlowClass.HQ1.isFlood && !FlowClass.NORMAL.isFlood)
     }
 }
+
+class FlowClassExtrasTest {
+    @Test
+    fun returnPeriodsAndNames() {
+        assertEquals(FlowClass.HQ30, FlowClass.forReturnPeriod(30))
+        assertEquals(FlowClass.UNKNOWN, FlowClass.forReturnPeriod(2))
+        assertEquals("unter Mittel", FlowClass.BELOW_MEAN.displayName)
+        assertEquals("Hochwasser HQ5", FlowClass.HQ5.displayName)
+    }
+
+    @Test
+    fun stationFallsBackToDischarge() {
+        val d = StationDetails("1", null, null, 5.73, mapOf(1 to 45.0, 5 to 70.0))
+        val r = StationReading("1", "X", "Ill", null, null, 50.0, null, null, FlowClass.UNKNOWN)
+        assertEquals(FlowClass.HQ1, Station(r, d).flowClass)
+        assertEquals(FlowClass.NORMAL, Station(r.copy(flowClass = FlowClass.NORMAL), d).flowClass)
+    }
+}

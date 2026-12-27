@@ -15,7 +15,7 @@ Ihre Klasse richtet sich nach dem Wasserstand (nicht nach dem Abfluss):
 | ab `warn_cm` (Standard 75 cm) | Vorwarnung | gelb |
 | ab `alarm_cm` (Standard 100 cm) | Alarm | rot |
 | ab `critical_cm` (ohne Standard) | kritisch | violett |
-| keine neue Meldung seit `3 × interval_min` (mind. 30 min) | keine neuen Daten | grau, Hinweis oben auf der Karte |
+| keine neue Meldung seit `3 × interval_min` (mind. 30 min) | „Veraltet“ wie bei den Landespegeln, dazu ein Hinweis oben auf der Karte | blass gezeichnet |
 
 Die Tendenz ergibt sich aus dem Verlauf: mindestens 1 cm höher oder tiefer als vor einer Stunde.
 
