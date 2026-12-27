@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
+import at.hochwasser.core.LoadError
 import at.hochwasser.core.Station
 import kotlinx.coroutines.launch
 
@@ -47,7 +48,7 @@ class WidgetConfigActivity : AppCompatActivity() {
         lifecycleScope.launch {
             runCatching { StationRepository().load() }
                 .onSuccess { show(it) }
-                .onFailure { box.addView(text("Fehler beim Laden: ${it.message}", 15f, muted = true)) }
+                .onFailure { box.addView(text(LoadError.describe(it), 15f, muted = true)) }
         }
     }
 

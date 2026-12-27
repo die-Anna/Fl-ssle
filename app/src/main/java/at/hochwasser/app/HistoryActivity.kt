@@ -11,6 +11,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import at.hochwasser.core.FlowClass
+import at.hochwasser.core.LoadError
 import at.hochwasser.core.Station
 import at.hochwasser.core.VowisClient
 import com.google.android.material.button.MaterialButtonToggleGroup
@@ -78,7 +79,12 @@ class HistoryActivity : AppCompatActivity() {
                 info.text = if (values.isEmpty()) "Keine Abflussdaten für diesen Zeitraum."
                 else "Abfluss in m³/s · ${values.size} Werte" +
                     if (span > Duration.ofDays(4)) " (Höchstwert je ${if (span > Duration.ofDays(60)) "6 Stunden" else "Stunde"})" else ""
-            }.onFailure { info.text = "Fehler beim Laden: ${it.message}" }
+            }.onFailure {
+                // Sonst bliebe die Kurve des vorher gewählten Zeitraums stehen
+                chart.placeholder = "Verlauf konnte nicht geladen werden"
+                chart.setData(emptyList(), thresholds(), pattern)
+                info.text = LoadError.describe(it)
+            }
 
             // Wasserstand: vowis liefert dafür nur eine Grafik, keine Zahlen
             val bmp = withContext(Dispatchers.IO) {
@@ -102,8 +108,7 @@ class HistoryActivity : AppCompatActivity() {
         val hqKeys = intent.getIntArrayExtra(EXTRA_HQ_KEYS) ?: IntArray(0)
         val hqValues = intent.getDoubleArrayExtra(EXTRA_HQ_VALUES) ?: DoubleArray(0)
         hqKeys.zip(hqValues.toList()).forEach { (k, v) ->
-            val cls = when (k) { 1 -> FlowClass.HQ1; 5 -> FlowClass.HQ5; 10 -> FlowClass.HQ10; 30 -> FlowClass.HQ30; 100 -> FlowClass.HQ100; else -> FlowClass.HQ300 }
-            list += ChartView.Threshold("HQ$k", v, FlowColors.color(cls))
+            list += ChartView.Threshold("HQ$k", v, FlowColors.color(FlowClass.forReturnPeriod(k)))
         }
         return list
     }

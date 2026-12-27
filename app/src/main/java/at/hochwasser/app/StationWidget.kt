@@ -24,6 +24,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import at.hochwasser.core.DataAge
 import at.hochwasser.core.FlowClass
 import at.hochwasser.core.Station
 import at.hochwasser.core.TimeValue
@@ -31,8 +32,6 @@ import at.hochwasser.core.VowisClient
 import at.hochwasser.core.WidgetLayout
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -64,7 +63,7 @@ class StationWidget : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, ids: IntArray) {
         val edit = prefs(context).edit()
-        ids.forEach { edit.remove(key(it)) }
+        ids.forEach { edit.remove(key(it)).remove(subKey(it)).remove(measuredKey(it)) }
         edit.apply()
     }
 
@@ -74,10 +73,13 @@ class StationWidget : AppWidgetProvider() {
         private const val KEEPALIVE_NAME = "widget-keepalive"
         private const val KEY_LAST = "last_refresh"
         const val EXTRA_HZB = "hzb"
-        private val clockFormat = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Europe/Vienna"))
+        private const val STALE_PREFIX = "veraltet · "
+        private val STALE_COLOR = Color.parseColor("#B71C1C")
 
         private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         private fun key(id: Int) = "station_$id"
+        private fun subKey(id: Int) = "sub_$id"
+        private fun measuredKey(id: Int) = "measured_$id"
 
         fun stationFor(context: Context, id: Int): String? = prefs(context).getString(key(id), null)
 
@@ -131,10 +133,9 @@ class StationWidget : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_sub, message ?: context.getString(R.string.loading))
             } else {
                 val r = station.reading
-                val cls = r.flowClass.takeUnless { it == FlowClass.UNKNOWN }
-                    ?: FlowClass.fromDischarge(r.dischargeM3s, station.details)
+                val cls = station.flowClass
+                val stale = DataAge.isStale(r.measuredAt)
                 val density = context.resources.displayMetrics.density
-                views.setImageViewBitmap(R.id.widget_icon, FlowColors.markerBitmap(cls, density * 1.4f, r.trend))
 
                 // Durchfluss groß (der Verlauf zeigt ihn auch), sonst der Wasserstand
                 val (number, unit) = when {
@@ -145,28 +146,42 @@ class StationWidget : AppWidgetProvider() {
                 val value = SpannableString(number + unit).apply {
                     setSpan(RelativeSizeSpan(WidgetLayout.UNIT_SIZE), number.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
-                val sub = "${trendLabel(r.trend)} · ${classLabel(cls)}"
+                // Alte Werte sollen nicht wie aktuelle aussehen (Pegel ausgefallen oder lange kein Netz)
+                val prefix = if (stale) STALE_PREFIX else ""
+                val baseSub = "${trendLabel(r.trend)} · ${cls.displayName}"
+                val sub = prefix + baseSub
                 views.setTextViewText(R.id.widget_value, value)
                 views.setTextViewText(R.id.widget_sub, sub)
-                views.setTextColor(R.id.widget_sub, if (cls.isFlood) FlowColors.color(cls) else Color.parseColor("#52606D"))
+                views.setTextColor(R.id.widget_sub, when {
+                    stale -> STALE_COLOR
+                    cls.isFlood -> FlowColors.color(cls)
+                    else -> Color.parseColor("#52606D")
+                })
+                views.setImageViewBitmap(R.id.widget_icon, FlowColors.markerBitmap(cls, density * 1.4f, r.trend, stale))
                 // Ort und Uhrzeit sind nebensächlich, man weiß ja, welchen Pegel man gewählt hat
                 views.setTextViewText(R.id.widget_meta, buildString {
                     append(r.river)
                     append(" · ")
                     append(r.name)
-                    r.measuredAt?.let { append(" · ${clockFormat.format(it)} Uhr") }
+                    r.measuredAt?.let { append(" · ${DataAge.timeLabel(it)}") }
                     if (message != null) append(" · $message")
                 })
 
                 val (widthDp, heightDp) = sizeDp(context, id)
                 val systemScale = context.resources.configuration.fontScale
                 var plan = WidgetLayout.plan(widthDp, heightDp, FontScale.get(context), systemScale, number, sub, unit)
+                var shownBase = baseSub
                 if (!plan.showMeta) {
                     // Keine Zeile für Fluss und Ort: den Fluss dann vor die Tendenz stellen
-                    val withRiver = "${r.river} · $sub"
-                    plan = WidgetLayout.plan(widthDp, heightDp, FontScale.get(context), systemScale, number, withRiver, unit)
-                    views.setTextViewText(R.id.widget_sub, withRiver)
+                    shownBase = "${r.river} · $baseSub"
+                    plan = WidgetLayout.plan(widthDp, heightDp, FontScale.get(context), systemScale, number, prefix + shownBase, unit)
+                    views.setTextViewText(R.id.widget_sub, prefix + shownBase)
                 }
+                // Für markStale: was gerade dasteht (ohne „veraltet“) und wie alt der Messwert ist
+                prefs(context).edit()
+                    .putString(subKey(id), shownBase)
+                    .putLong(measuredKey(id), r.measuredAt?.toEpochMilli() ?: 0L)
+                    .apply()
                 setTextScale(views, plan.textScale)
                 val chart = if (plan.chart == WidgetLayout.Chart.NONE) null
                     else chartBitmap(context, station, history, plan.chartWidth, plan.chartHeight)
@@ -180,6 +195,23 @@ class StationWidget : AppWidgetProvider() {
                 views.setViewVisibility(R.id.widget_meta, if (plan.showMeta) View.VISIBLE else View.GONE)
             }
             AppWidgetManager.getInstance(context).updateAppWidget(id, views)
+        }
+
+        /**
+         * Laden fehlgeschlagen: die alten Werte bleiben stehen. Sind sie inzwischen zu alt,
+         * wenigstens „veraltet“ dazuschreiben, damit niemand sie für aktuell hält.
+         */
+        fun markStale(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            for (id in ids(context)) {
+                val measured = prefs(context).getLong(measuredKey(id), 0L)
+                val sub = prefs(context).getString(subKey(id), null) ?: continue
+                if (measured == 0L || !DataAge.isStale(Instant.ofEpochMilli(measured))) continue
+                val views = RemoteViews(context.packageName, R.layout.widget_station)
+                views.setTextViewText(R.id.widget_sub, STALE_PREFIX + sub)
+                views.setTextColor(R.id.widget_sub, STALE_COLOR)
+                manager.partiallyUpdateAppWidget(id, views)
+            }
         }
 
         private fun setTextScale(views: RemoteViews, scale: Float) {
@@ -235,18 +267,9 @@ class StationWidget : AppWidgetProvider() {
             val list = mutableListOf<ChartView.Threshold>()
             s.details?.meanDischargeM3s?.let { list += ChartView.Threshold("MQ", it, FlowColors.color(FlowClass.NORMAL)) }
             s.details?.hq?.forEach { (k, v) ->
-                val cls = when (k) { 1 -> FlowClass.HQ1; 5 -> FlowClass.HQ5; 10 -> FlowClass.HQ10; 30 -> FlowClass.HQ30; 100 -> FlowClass.HQ100; else -> FlowClass.HQ300 }
-                list += ChartView.Threshold("HQ$k", v, FlowColors.color(cls))
+                list += ChartView.Threshold("HQ$k", v, FlowColors.color(FlowClass.forReturnPeriod(k)))
             }
             return list
-        }
-
-        private fun classLabel(c: FlowClass) = when (c) {
-            FlowClass.UNKNOWN -> "unbekannt"
-            FlowClass.LOW -> "niedrig"
-            FlowClass.BELOW_MEAN -> "unter Mittel"
-            FlowClass.NORMAL -> "normal"
-            else -> "Hochwasser ${c.name}"
         }
     }
 }
@@ -259,7 +282,11 @@ class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (ids.isEmpty()) return Result.success()
         val client = VowisClient(StationRepository.USER_AGENT)
         val stations = runCatching { client.fetchStations() }
-            .getOrElse { return Result.retry() } // die alten Werte bleiben bis zum nächsten Versuch stehen
+            .getOrElse {
+                // Die alten Werte bleiben bis zum nächsten Versuch stehen, sind sie zu alt, steht „veraltet“ dabei
+                StationWidget.markStale(applicationContext)
+                return Result.retry()
+            }
         ids.forEach { id ->
             val hzb = StationWidget.stationFor(applicationContext, id)
             val station = stations.firstOrNull { it.reading.hzbNr == hzb }

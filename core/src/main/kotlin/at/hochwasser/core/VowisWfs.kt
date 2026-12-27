@@ -45,7 +45,8 @@ object VowisWfs {
             name = name,
             river = p.str("GEWAESSER") ?: "",
             basin = null,
-            measuredAt = p.str("ZP_Q")?.let { runCatching { Instant.parse(it) }.getOrNull() },
+            // Zeit des Abflusses, bei reinen Wasserstandspegeln die des Wasserstands
+            measuredAt = (p.str("ZP_Q") ?: p.str("ZP_W"))?.let { runCatching { Instant.parse(it) }.getOrNull() },
             dischargeM3s = q,
             waterLevelCm = p.num("W")?.let { Math.round(it).toInt() },
             waterTempC = p.num("WT"),

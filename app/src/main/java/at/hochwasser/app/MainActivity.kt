@@ -32,11 +32,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.lifecycleScope
 import at.hochwasser.core.AlarmRule
+import at.hochwasser.core.DataAge
+import at.hochwasser.core.LoadError
 import at.hochwasser.core.FlowClass
 import at.hochwasser.core.Station
 import at.hochwasser.core.TapPicker
 import at.hochwasser.core.TimeValue
 import at.hochwasser.core.VowisClient
+import com.google.android.flexbox.FlexboxLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -94,7 +97,6 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val timeFormat = DateTimeFormatter.ofPattern("dd.MM. HH:mm").withZone(ZoneId.of("Europe/Vienna"))
-    private val clockFormat = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Europe/Vienna"))
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(FontScale.wrap(newBase))
@@ -141,12 +143,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.sheet_favorite).setOnClickListener { toggleFavorite() }
 
         nav.setOnItemSelectedListener { item -> showTab(item.itemId); true }
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (nav.selectedItemId != R.id.nav_map) nav.selectedItemId = R.id.nav_map
-                else { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
-            }
-        })
+        // Nur aktiv, solange ein anderer Reiter offen ist: auf der Karte macht Android das Übliche
+        onBackPressedDispatcher.addCallback(this, backToMap)
 
         findViewById<View>(R.id.legend).setOnClickListener { toggle(KEY_COLLAPSE_LEGEND) }
         findViewById<View>(R.id.sheet_handle).setOnClickListener { toggle(KEY_COLLAPSE_SHEET) }
@@ -172,6 +170,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rivers: RiverLayer
 
+    /** Zurück führt aus Liste, Alarmen und Einstellungen erst zur Karte. */
+    private val backToMap = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { nav.selectedItemId = R.id.nav_map }
+    }
+
     /** Pegel, den das Widget beim Öffnen zeigen will. */
     private var requested: String? = null
 
@@ -195,7 +198,12 @@ class MainActivity : AppCompatActivity() {
             val result = runCatching { repository.load() }
             progress.visibility = View.GONE
             result.onSuccess { lastLoad = System.currentTimeMillis(); show(it) }
-                .onFailure { status.text = "Fehler beim Laden: ${it.message}"; statusNeeded = true; updateStatusCard() }
+                .onFailure {
+                    Log.w(TAG, "Pegel nicht geladen", it)
+                    status.text = LoadError.describe(it)
+                    statusNeeded = true
+                    updateStatusCard()
+                }
         }
     }
 
@@ -212,7 +220,8 @@ class MainActivity : AppCompatActivity() {
             val lon = s.details?.lon ?: continue
             val m = Marker(map)
             m.position = GeoPoint(lat, lon)
-            m.icon = FlowColors.markerBitmap(classOf(s), density * mapMarkerScale(), s.reading.trend).toDrawable(resources)
+            m.icon = FlowColors.markerBitmap(classOf(s), density * mapMarkerScale(), s.reading.trend, DataAge.isStale(s.reading.measuredAt))
+                .toDrawable(resources)
             m.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
             m.title = s.reading.name
             // Antippen erledigt StationTapOverlay mit größerer Trefferfläche
@@ -226,13 +235,16 @@ class MainActivity : AppCompatActivity() {
 
         val latest = stations.mapNotNull { it.reading.measuredAt }.maxOrNull()
         val floods = stations.count { classOf(it).isFlood }
+        // Sind sogar die neuesten Werte alt, liefert vowis gerade nichts Aktuelles
+        val allStale = DataAge.isStale(latest)
         status.text = buildString {
             append("${stations.size} Pegel")
             latest?.let { append(" · Stand ${timeFormat.format(it)}") }
+            if (allStale) append("\nAchtung: Die Daten sind veraltet, vowis liefert gerade keine neuen Werte.")
             if (floods > 0) append("\n$floods über HQ1!")
         }
-        // Die Statuszeile nur zeigen, wenn es eine Hochwasser-Warnung gibt
-        statusNeeded = floods > 0
+        // Die Statuszeile nur zeigen, wenn es eine Hochwasser-Warnung gibt oder die Daten alt sind
+        statusNeeded = floods > 0 || allStale
         updateStatusCard()
 
         // Ausgewählte Station behalten, sonst die kritischste zeigen
@@ -298,9 +310,7 @@ class MainActivity : AppCompatActivity() {
         map.zoomToBoundingBox(box, false, 24)
     }
 
-    private fun classOf(s: Station): FlowClass =
-        s.reading.flowClass.takeUnless { it == FlowClass.UNKNOWN }
-            ?: FlowClass.fromDischarge(s.reading.dischargeM3s, s.details)
+    private fun classOf(s: Station): FlowClass = s.flowClass
 
     /** Höchste Klasse zuerst, bei Gleichstand der Abfluss im Verhältnis zum Mittelwasser. */
     private val severity = compareByDescending<Station> { classOf(it) }
@@ -334,11 +344,17 @@ class MainActivity : AppCompatActivity() {
             setColor(withAlpha(FlowColors.color(cls), 0x40))
         }
 
-        findViewById<TextView>(R.id.sheet_time).text = buildString {
-            append("Aktuell")
-            r.measuredAt?.let { append(" · ${clockFormat.format(it)} Uhr") }
-            // Wenn oben der Wasserstand steht, den Abfluss hier zusätzlich zeigen
-            if (r.waterLevelCm != null && discharge != null) append(" · $discharge")
+        val stale = DataAge.isStale(r.measuredAt)
+        findViewById<TextView>(R.id.sheet_time).apply {
+            text = buildString {
+                // Alte Werte deutlich als solche kennzeichnen, mit Datum, wenn sie nicht von heute sind
+                append(if (stale) "Veraltet" else "Aktuell")
+                r.measuredAt?.let { append(" · ${DataAge.timeLabel(it)}") }
+                // Wenn oben der Wasserstand steht, den Abfluss hier zusätzlich zeigen
+                if (r.waterLevelCm != null && discharge != null) append(" · $discharge")
+            }
+            setTextColor(if (stale) Color.parseColor("#B71C1C") else ContextCompat.getColor(context, R.color.text_muted))
+            setTypeface(null, if (stale) Typeface.BOLD else Typeface.NORMAL)
         }
         updateFavoriteStar()
         findViewById<TextView>(R.id.sheet_trend).text = "Tendenz: ${trendText(r.trend)}"
@@ -391,6 +407,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTab(id: Int) {
         val onMap = id == R.id.nav_map
+        backToMap.isEnabled = !onMap
         findViewById<View>(R.id.panels).visibility = if (onMap) View.GONE else View.VISIBLE
         findViewById<View>(R.id.panel_list).visibility = if (id == R.id.nav_list) View.VISIBLE else View.GONE
         findViewById<View>(R.id.panel_alarms).visibility = if (id == R.id.nav_alarms) View.VISIBLE else View.GONE
@@ -417,7 +434,8 @@ class MainActivity : AppCompatActivity() {
             val r = s.reading
             val cls = classOf(s)
             val value = levelText(r.waterLevelCm) ?: r.dischargeM3s?.let { "${fmt(it)} m³/s" } ?: "–"
-            box.addView(row(cls, r.river, "${r.name} · ${classLabel(cls)}", value) {
+            val stale = if (DataAge.isStale(r.measuredAt)) " · veraltet" else ""
+            box.addView(row(cls, r.river, "${r.name} · ${classLabel(cls)}$stale", value) {
                 nav.selectedItemId = R.id.nav_map
                 map.controller.setZoom(maxOf(map.zoomLevelDouble, 12.0))
                 select(s)
@@ -435,6 +453,13 @@ class MainActivity : AppCompatActivity() {
                 "wenn ein Pegel oder ein ganzer Fluss die gewählte Stufe erreicht."
             else "Die App prüft alle 15 Minuten. Zum Löschen auf den Mülleimer tippen."
         ))
+        if (rules.isNotEmpty()) {
+            val last = alarms.lastCheckOk
+            box.addView(hint(
+                if (last == 0L) "Noch nicht im Hintergrund geprüft."
+                else "Zuletzt erfolgreich geprüft: ${DataAge.timeLabel(Instant.ofEpochMilli(last))}"
+            ))
+        }
         for (rule in rules) {
             val name = when (rule.scope) {
                 AlarmRule.Scope.RIVER -> "Fluss ${rule.key}"
@@ -585,24 +610,37 @@ class MainActivity : AppCompatActivity() {
         val legend = findViewById<ViewGroup>(R.id.legend)
         legend.removeAllViews()
         legend.contentDescription = if (compact) "Legende ausklappen" else "Legende einklappen"
+        // Alle Farben, die auf der Karte vorkommen können
         val entries = listOf(
-            FlowClass.LOW to "niedrig", FlowClass.NORMAL to "normal", FlowClass.HQ1 to "HQ1",
-            FlowClass.HQ5 to "HQ5", FlowClass.HQ10 to "HQ10", FlowClass.HQ30 to "HQ30",
+            FlowClass.LOW to "niedrig", FlowClass.BELOW_MEAN to "unter MQ", FlowClass.NORMAL to "normal",
+            FlowClass.HQ1 to "HQ1", FlowClass.HQ5 to "HQ5", FlowClass.HQ10 to "HQ10", FlowClass.HQ30 to "HQ30",
+            FlowClass.HQ100 to "HQ100", FlowClass.HQ300 to "HQ300",
         )
         val density = resources.displayMetrics.density
-        for ((cls, label) in entries) {
+        // Letzter Eintrag: blasser Punkt = Messwert älter als 2 Stunden
+        for ((i, entry) in (entries + (FlowClass.NORMAL to "veraltet")).withIndex()) {
+            val (cls, label) = entry
             val tv = TextView(this)
             tv.text = if (compact) "" else label
             tv.textSize = 14f
             tv.setTextColor(ContextCompat.getColor(this, R.color.text_strong))
             tv.compoundDrawablePadding = (4 * density).toInt()
-            val icon = FlowColors.markerBitmap(cls, density).toDrawable(resources)
+            val icon = FlowColors.markerBitmap(cls, density, stale = i == entries.size).toDrawable(resources)
             val s = (14 * density * markerScale()).toInt()
             icon.setBounds(0, 0, s, s)
             tv.setCompoundDrawables(icon, null, null, null)
             tv.setPadding(0, (2 * density).toInt(), (12 * density).toInt(), (2 * density).toInt())
             legend.addView(tv)
         }
+        // Die Kartenlizenzen verlangen den Nachweis sichtbar auf der Karte
+        val credit = TextView(this).apply {
+            text = if (mapStyle() == STYLE_TOPO) "Karte: © OpenStreetMap-Mitwirkende, SRTM · Darstellung: © OpenTopoMap (CC-BY-SA)"
+                else "Karte: © OpenStreetMap-Mitwirkende"
+            textSize = 10f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_muted))
+            setPadding(0, (2 * density).toInt(), 0, 0)
+        }
+        legend.addView(credit, FlexboxLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { isWrapBefore = true })
     }
 
     // --- Standort ---
@@ -693,6 +731,7 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_MAP_STYLE, styles[which]).apply()
                 applyMapStyle()
+                applyCollapsed()
                 buildSettings()
             }
             .show()
@@ -889,13 +928,7 @@ class MainActivity : AppCompatActivity() {
     /** Für die Karte zusätzlich die gewählte Punktgröße. */
     private fun mapMarkerScale(): Float = markerScale() * pointSize()
 
-    private fun classLabel(c: FlowClass) = when (c) {
-        FlowClass.UNKNOWN -> "unbekannt"
-        FlowClass.LOW -> "niedrig"
-        FlowClass.BELOW_MEAN -> "unter Mittel"
-        FlowClass.NORMAL -> "normal"
-        else -> "Hochwasser ${c.name}"
-    }
+    private fun classLabel(c: FlowClass) = c.displayName
 
     private fun chipTextColor(c: FlowClass) = when (c) {
         FlowClass.NORMAL -> Color.parseColor("#1B5E20")
